@@ -603,6 +603,26 @@ color:var(--text);font-size:1.05rem;font-weight:900;cursor:pointer;font-family:'
 .wo-done{font-weight:900;color:var(--family-text);font-size:.9rem;}
 .wo-today{display:flex;align-items:center;gap:8px;font-size:.82rem;font-weight:800;}
 
+/* ── WEEKLY ALLOWANCE ── */
+.al-lib-btn{background:#dcfce7;color:#166534;border:2px solid #22c55e;border-radius:20px;
+padding:5px 13px;font-family:'Nunito',sans-serif;font-weight:700;font-size:.8rem;cursor:pointer;
+transition:all .15s;display:flex;align-items:center;gap:5px;}
+.al-lib-btn:hover{background:#22c55e;color:#fff;}
+.al-lib-btn .al-due{background:#dc2626;color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem;font-weight:900;}
+[data-theme="dark"] .al-lib-btn{background:#14532d;color:#bbf7d0;}
+.reminder-banner.al-banner{background:linear-gradient(135deg,#16a34a,#22c55e);box-shadow:0 4px 16px rgba(34,197,94,.28);cursor:pointer;}
+.al-list{display:flex;flex-direction:column;gap:6px;}
+.al-week{display:flex;align-items:center;gap:11px;padding:10px 13px;border-radius:12px;
+border:2px solid var(--border);background:var(--surface);cursor:pointer;user-select:none;}
+.al-week input{width:20px;height:20px;accent-color:#22c55e;cursor:pointer;flex-shrink:0;}
+.al-week .aw-label{font-weight:800;font-size:.88rem;}
+.al-week .aw-sub{margin-left:auto;font-size:.74rem;font-weight:800;color:var(--muted);white-space:nowrap;}
+.al-week.paid{border-color:#22c55e;background:#dcfce7;}
+[data-theme="dark"] .al-week.paid{background:#14532d;}
+.al-week.paid .aw-sub{color:#16a34a;}
+.al-week.due .aw-sub{color:#dc2626;}
+.al-week.current{box-shadow:0 0 0 2px #22c55e55;}
+
 @media(max-width:700px){
 .cal-cell{min-height:70px;}
 .event-chip{font-size:.58rem;padding:2px 4px;}
@@ -630,6 +650,7 @@ color:var(--text);font-size:1.05rem;font-weight:900;cursor:pointer;font-family:'
   <button class="hidden-btn" id="hiddenBtn" style="display:none;" title="Synced events you deleted">🚫 Hidden <span id="hiddenCount">0</span></button>
   <button class="meal-lib-btn" id="mealLibBtn">🍽️ Meal Library</button>
   <button class="lunch-lib-btn" id="lunchWeekBtn">🥪 Lunches</button>
+  <button class="al-lib-btn" id="allowanceBtn" title="Weekly allowance">💵 Allowance <span class="al-due" id="allowanceDue" style="display:none;"></span></button>
   <button class="wo-lib-btn" id="workoutBtn" title="Spring Break 50 workout challenge">💪 Workouts</button>
   <button class="refresh-btn" id="refreshBtn" title="Refresh from cloud">🔄</button>
   <button class="theme-toggle" id="themeToggle" title="Toggle dark mode">🌙</button>
@@ -770,6 +791,18 @@ color:var(--text);font-size:1.05rem;font-weight:900;cursor:pointer;font-family:'
       <button class="btn-close" id="closeWorkoutModal">✕</button>
     </div>
     <div class="modal-body" id="workoutModalBody"></div>
+  </div>
+</div>
+
+<!-- ── ALLOWANCE MODAL ── -->
+
+<div class="modal-overlay" id="allowanceModal">
+  <div class="modal">
+    <div class="modal-header">
+      <div class="modal-title">💵 Weekly Allowance</div>
+      <button class="btn-close" id="closeAllowanceModal">✕</button>
+    </div>
+    <div class="modal-body" id="allowanceModalBody"></div>
   </div>
 </div>
 
@@ -1384,6 +1417,69 @@ async function toggleLunch(key, kid) {
 }
 
 // ═══════════════════════════════════════════════
+// SUPABASE — WEEKLY ALLOWANCE
+// One "paid" flag per Sun–Sat week, for both girls together. Stored in the
+// existing `workouts` table as person='allowance', event_key = the week's
+// Sunday ("Y-M-D", month 0-based), count 1 = paid — so no new table is needed.
+// ═══════════════════════════════════════════════
+const ALLOWANCE_PERSON = 'allowance';
+const ALLOWANCE_START = new Date(2026, 11, 27); // Sun Dec 27 2026 — the week holding Jan 1 2027 (week 1)
+const ALLOWANCE_PENDING_LS = 'fam-allowance-pending-v1';
+let allowancePaid = {};     // week-start key → true
+
+function weekStartOf(d){ return new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay()); }
+// Every allowance week from week 1 through the current week, oldest first.
+function allowanceWeeks(){
+  const out = [];
+  const cur = weekStartOf(today);
+  for (let w = new Date(ALLOWANCE_START); w <= cur; w.setDate(w.getDate() + 7)) out.push(new Date(w));
+  return out;
+}
+function isAllowancePaid(ws){ return !!allowancePaid[dayKeyOf(ws)]; }
+function unpaidAllowanceWeeks(){ return allowanceWeeks().filter(w => !isAllowancePaid(w)); }
+
+async function pushAllowance(key){
+  try {
+    const { error } = await db.from('workouts').upsert(
+      { calendar_id:CALENDAR_ID, event_key:key, person:ALLOWANCE_PERSON, count:allowancePaid[key] ? 1 : 0,
+        updated_at:new Date().toISOString() },
+      { onConflict:'calendar_id,event_key,person' });
+    if (error) throw error;
+  } catch(e) {
+    console.warn('Save allowance failed:', e.message);
+    const s = new Set(lsGet(ALLOWANCE_PENDING_LS) || []);
+    s.add(key);
+    lsSet(ALLOWANCE_PENDING_LS, [...s]);
+  }
+}
+
+async function loadAllowance(){
+  const cached = lsGet('fam-allowance-v1') || {};
+  const pending = lsGet(ALLOWANCE_PENDING_LS) || [];
+  try {
+    const { data, error } = await db.from('workouts').select('event_key,count')
+      .eq('calendar_id', CALENDAR_ID).eq('person', ALLOWANCE_PERSON);
+    if (error) throw error;
+    allowancePaid = {};
+    for (const r of data) if (r.count > 0) allowancePaid[r.event_key] = true;
+    // Changes made while offline win over what the cloud holds.
+    for (const k of pending) { if (cached[k]) allowancePaid[k] = true; else delete allowancePaid[k]; }
+    lsSet('fam-allowance-v1', allowancePaid);
+    if (pending.length) { lsSet(ALLOWANCE_PENDING_LS, []); await Promise.all(pending.map(pushAllowance)); }
+  } catch(e) {
+    console.warn('Allowance load failed — using this device only:', e.message);
+    allowancePaid = cached;
+  }
+}
+
+async function setAllowancePaid(ws, paid){
+  const key = dayKeyOf(ws);
+  if (paid) allowancePaid[key] = true; else delete allowancePaid[key];
+  lsSet('fam-allowance-v1', allowancePaid);
+  await pushAllowance(key);
+}
+
+// ═══════════════════════════════════════════════
 // SUPABASE — WORKOUT CHALLENGE (Spring Break 50)
 // One row per person per day holding how many workouts they logged, so a second
 // workout on the same day counts as two. Needs a `workouts` table:
@@ -1455,7 +1551,7 @@ async function loadWorkouts(){
   const pending = lsGet(WORKOUT_PENDING_LS) || [];
   try {
     const { data, error } = await db.from('workouts')
-      .select('event_key,person,count').eq('calendar_id', CALENDAR_ID);
+      .select('event_key,person,count').eq('calendar_id', CALENDAR_ID).neq('person', ALLOWANCE_PERSON);
     if (error) throw error;
     workouts = {};
     for (const r of data) if (r.count > 0) setLocalWorkout(r.event_key, r.person, r.count);
@@ -2223,6 +2319,8 @@ function renderReminders(){
   const area=document.getElementById('reminderArea');
   const key=`${today.getFullYear()}-${today.getMonth()}-${today.getDate()}`;
   area.innerHTML='';
+  updateAllowanceBadge();
+  renderAllowanceBanner(area);
   renderWorkoutBanner(area);
   for(const[person,emoji,cls]of[['charlotte','🔔','charlotte-banner'],['alice','🧜‍♀️','alice-banner']]){
     if(!activePersonFilter.has(person))continue;
@@ -3099,6 +3197,100 @@ function renderWorkoutModal(){
   body.appendChild(tip);
 }
 
+// ═══════════════════════════════════════════════
+// WEEKLY ALLOWANCE — banner, header badge, checklist modal
+// ═══════════════════════════════════════════════
+const fmtShort = d => d.toLocaleDateString('en-US', { month:'short', day:'numeric' });
+function allowanceWeekLabel(ws){
+  const we = new Date(ws.getFullYear(), ws.getMonth(), ws.getDate() + 6);
+  return `${fmtShort(ws)} – ${fmtShort(we)}`;
+}
+function allowanceWeekNo(ws){ return Math.round((ws - ALLOWANCE_START) / (7 * DAY_MS)) + 1; }
+
+function afterAllowanceChange(){
+  renderReminders();
+  updateAllowanceBadge();
+  if (document.getElementById('allowanceModal').classList.contains('open')) renderAllowanceModal();
+}
+
+function updateAllowanceBadge(){
+  const n = unpaidAllowanceWeeks().length;
+  const el = document.getElementById('allowanceDue');
+  el.textContent = n;
+  el.style.display = n ? '' : 'none';
+}
+
+// Stays up all week until this week's allowance is checked off.
+function renderAllowanceBanner(area){
+  const unpaid = unpaidAllowanceWeeks();
+  if (!unpaid.length) return;
+  const cur = weekStartOf(today);
+  const curDue = !isAllowancePaid(cur) && cur >= ALLOWANCE_START;
+  const earlier = unpaid.filter(w => w < cur).length;
+  const div = document.createElement('div');
+  div.className = 'reminder-banner al-banner';
+  div.title = 'Open allowance checklist';
+  const head = curDue
+    ? `<strong>Allowance not paid yet this week</strong>Week ${allowanceWeekNo(cur)} · ${allowanceWeekLabel(cur)}`
+    : `<strong>Allowance is behind</strong>`;
+  const behind = earlier ? `${curDue ? ' · ' : ''}⚠️ ${earlier} earlier week${earlier === 1 ? '' : 's'} unpaid` : '';
+  div.innerHTML = `<span class="bell">💵</span>
+    <div class="rem-text">${head}${behind}</div>
+    ${curDue ? '<button class="btn-dismiss" id="alPaidBtn">Paid! ✓</button>' : ''}`;
+  div.addEventListener('click', () => openAllowanceModal());
+  const btn = div.querySelector('#alPaidBtn');
+  if (btn) btn.addEventListener('click', async e => {
+    e.stopPropagation();
+    await setAllowancePaid(cur, true);
+    afterAllowanceChange();
+  });
+  area.appendChild(div);
+}
+
+function openAllowanceModal(){
+  document.getElementById('allowanceModal').classList.add('open');
+  renderAllowanceModal();
+}
+
+function renderAllowanceModal(){
+  const body = document.getElementById('allowanceModalBody');
+  const weeks = allowanceWeeks().reverse(); // newest first
+  body.innerHTML = '';
+  const note = document.createElement('div');
+  note.className = 'lunch-note';
+  note.innerHTML = weeks.length
+    ? 'Check off each week once the girls are paid. Weeks run Sunday – Saturday.'
+    : `Allowance tracking starts with week 1: <strong>${allowanceWeekLabel(ALLOWANCE_START)}, ${ALLOWANCE_START.getFullYear()}</strong>.`;
+  body.appendChild(note);
+  const list = document.createElement('div');
+  list.className = 'al-list';
+  const cur = weekStartOf(today);
+  for (const ws of weeks) {
+    const paid = isAllowancePaid(ws);
+    const isCur = +ws === +cur;
+    const row = document.createElement('label');
+    row.className = 'al-week' + (paid ? ' paid' : isCur ? '' : ' due') + (isCur ? ' current' : '');
+    row.innerHTML = `<input type="checkbox" ${paid ? 'checked' : ''}>
+      <span class="aw-label">Week ${allowanceWeekNo(ws)} · ${allowanceWeekLabel(ws)}</span>
+      <span class="aw-sub">${paid ? 'Paid ✓' : isCur ? 'This week' : 'Not paid'}</span>`;
+    row.querySelector('input').addEventListener('change', async e => {
+      await setAllowancePaid(ws, e.target.checked);
+      afterAllowanceChange();
+    });
+    list.appendChild(row);
+  }
+  body.appendChild(list);
+}
+
+document.getElementById('allowanceBtn').addEventListener('click', () => openAllowanceModal());
+document.getElementById('closeAllowanceModal').addEventListener('click', () => {
+  document.getElementById('allowanceModal').classList.remove('open');
+});
+document.getElementById('allowanceModal').addEventListener('click', e => {
+  if (e.target === document.getElementById('allowanceModal'))
+    document.getElementById('allowanceModal').classList.remove('open');
+});
+
 document.getElementById('workoutBtn').addEventListener('click',()=>openWorkoutModal());
 document.getElementById('closeWorkoutModal').addEventListener('click',()=>{
   document.getElementById('workoutModal').classList.remove('open');
@@ -3842,7 +4034,7 @@ async function refreshAll(){
   btn.classList.add('spinning');
   try {
     await loadHiddenICS(); // before events, so hidden ones never flash back in
-    await Promise.all([loadEvents(), loadMeals(), loadMealLib(), loadSideLib(), loadLunches(), loadWorkouts()]);
+    await Promise.all([loadEvents(), loadMeals(), loadMealLib(), loadSideLib(), loadLunches(), loadWorkouts(), loadAllowance()]);
     updateHiddenBtn();
     renderCalendar();
     renderReminders();
@@ -3913,7 +4105,7 @@ document.querySelectorAll('.view-mode-btn').forEach(btn=>{
 // ═══════════════════════════════════════════════
 async function init(){
   await loadHiddenICS(); // before events, so hidden ones never flash back in
-  await Promise.all([loadEvents(), loadMeals(), loadMealLib(), loadSideLib(), loadLunches(), loadWorkouts()]);
+  await Promise.all([loadEvents(), loadMeals(), loadMealLib(), loadSideLib(), loadLunches(), loadWorkouts(), loadAllowance()]);
   updateHiddenBtn();
   backfillIconsFromName();
   await cleanupSeedData();
